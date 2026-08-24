@@ -1,0 +1,112 @@
+name: Build Android ARM64 Shim
+
+on:
+  workflow_dispatch:
+    inputs:
+      lib_name:
+        description: "Output library name (e.g. libshim_sdm.so)"
+        required: true
+        default: "libshim_sdm.so"
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          sdkmanager "ndk;28.2.13676358"
+
+      - name: Validate Input
+        env:
+          LIB_NAME: ${{ inputs.lib_name }}
+        run: |
+          set -e
+
+          echo "[+] Requested library: $LIB_NAME"
+
+          case "$LIB_NAME" in
+            lib*.so)
+              ;;
+            *)
+              echo "ERROR: Library name must start with 'lib' and end with '.so'"
+              echo "Example: libshim_sdm.so"
+              exit 1
+              ;;
+          esac
+
+          if [[ "$LIB_NAME" == *"/"* ]]; then
+            echo "ERROR: Library name must not contain '/'"
+            exit 1
+          fi
+
+      - name: Build ARM64 Shim
+        env:
+          NDK_VERSION: 28.2.13676358
+          LIB_NAME: ${{ inputs.lib_name }}
+        run: |
+          set -e
+
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+
+          echo "[+] NDK: $NDK"
+          echo "[+] Toolchain: $TOOLCHAIN"
+          echo "[+] Output: $LIB_NAME"
+
+          test -x "$TOOLCHAIN/bin/aarch64-linux-android21-clang++"
+
+          "$TOOLCHAIN/bin/aarch64-linux-android21-clang++" \
+            -shared \
+            -fPIC \
+            -nostdlib \
+            -Wl,-soname,"$LIB_NAME" \
+            -o "$LIB_NAME" \
+            main.cpp
+
+          echo
+          echo "[+] File:"
+          file "$LIB_NAME"
+
+          echo
+          echo "[+] ELF Architecture:"
+          readelf -h "$LIB_NAME" | grep -E 'Class|Machine'
+
+          echo
+          echo "[+] SONAME:"
+          readelf -d "$LIB_NAME" | grep SONAME || true
+
+          echo
+          echo "[+] Exported Symbols:"
+          nm -D -C "$LIB_NAME" || true
+
+      - name: Verify ARM64
+        env:
+          LIB_NAME: ${{ inputs.lib_name }}
+        run: |
+          set -e
+
+          echo "[+] Verifying $LIB_NAME"
+
+          ARCH=$(readelf -h "$LIB_NAME" | awk '/Machine:/ {print $2}')
+
+          if [ "$ARCH" != "AArch64" ]; then
+            echo "ERROR: Wrong architecture: $ARCH"
+            exit 1
+          fi
+
+          echo "[OK] Library is ARM64 / AArch64"
+
+      - name: Upload Shim
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.lib_name }}
+          path: ${{ inputs.lib_name }}
+          if-no-files-found: error
